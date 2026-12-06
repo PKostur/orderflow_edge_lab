@@ -14,6 +14,9 @@ on:
       - "src/orderflow_edge_lab/portfolio_vol_target.py"
       - "src/orderflow_edge_lab/vol_sizing.py"
       - "tests/test_cross_asset_trend_forward.py"
+      - "src/orderflow_edge_lab/forward_source_status.py"
+      - "src/orderflow_edge_lab/mexc_history.py"
+      - "tests/test_core_source_blocker.py"
       - ".github/workflows/crypto-trend-core-voltarget-v1.yml"
 
 permissions:
@@ -35,8 +38,9 @@ jobs:
       - name: Install
         run: python -m pip install -e ".[research]"
       - name: Run tests
-        run: python -m unittest tests.test_canonical_v31_funding tests.test_trend_portfolio_forward tests.test_cross_asset_trend_forward tests.test_vol_sizing tests.test_portfolio_vol_target tests.test_core_voltarget_forward -v
+        run: python -m unittest tests.test_canonical_v31_funding tests.test_trend_portfolio_forward tests.test_cross_asset_trend_forward tests.test_vol_sizing tests.test_portfolio_vol_target tests.test_core_voltarget_forward tests.test_core_source_blocker -v
       - name: Run forward companion
+        id: forward
         run: python -m orderflow_edge_lab.core_voltarget_forward --config config/crypto_trend_core_voltarget_v1.json --output artifacts/crypto_trend_core_voltarget/report.json
       - name: Enforce frozen boundary
         run: |
@@ -60,3 +64,10 @@ jobs:
           name: crypto-trend-core-voltarget-v1
           path: artifacts/crypto_trend_core_voltarget/report.json
           if-no-files-found: error
+      - name: Upload source blockage evidence
+        if: ${{ failure() && steps.forward.outcome == 'failure' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: crypto-trend-core-voltarget-v1-source-blocked
+          path: artifacts/crypto_trend_core_voltarget/report.data-blocked.json
+          if-no-files-found: ignore

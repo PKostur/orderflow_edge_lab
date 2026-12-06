@@ -14,6 +14,18 @@ class MexcHistoryError(ValueError):
     pass
 
 
+class MexcHistoryCoverageError(MexcHistoryError):
+    """The exact requested MEXC series lacks the minimum candle coverage."""
+
+    def __init__(self, symbol: str, interval: str, candle_count: int):
+        self.symbol = symbol
+        self.interval = interval
+        self.candle_count = candle_count
+        detail = "no" if candle_count == 0 else "insufficient"
+        suffix = f": {candle_count}" if candle_count else ""
+        super().__init__(f"{detail} MEXC historical candles for {symbol} {interval}{suffix}")
+
+
 _INTERVALS: dict[str, tuple[str, int]] = {
     "5m": ("Min5", 5 * 60),
     "15m": ("Min15", 15 * 60),
@@ -118,11 +130,11 @@ def fetch_mexc_futures_klines(
             time.sleep(request_pause_seconds)
 
     if not rows_by_time:
-        raise MexcHistoryError(f"no MEXC historical candles for {normalized_symbol} {interval}")
+        raise MexcHistoryCoverageError(normalized_symbol, interval, 0)
     ordered = [rows_by_time[key] for key in sorted(rows_by_time)]
     frame = pd.DataFrame(ordered)
     frame["timestamp"] = pd.to_datetime(frame.pop("time"), unit="s", utc=True)
     frame = frame.set_index("timestamp").sort_index()
     if len(frame) < 200:
-        raise MexcHistoryError(f"insufficient MEXC historical candles for {normalized_symbol} {interval}: {len(frame)}")
+        raise MexcHistoryCoverageError(normalized_symbol, interval, len(frame))
     return frame

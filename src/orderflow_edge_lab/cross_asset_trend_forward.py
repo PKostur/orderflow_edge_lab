@@ -96,7 +96,8 @@ def main(argv: list[str] | None = None) -> int:
     import argparse
 
     from orderflow_edge_lab.basis_convergence import fetch_mexc_funding_history
-    from orderflow_edge_lab.mexc_history import fetch_mexc_futures_klines
+    from orderflow_edge_lab.forward_source_status import block_if_dash_delisted, write_candle_blocker
+    from orderflow_edge_lab.mexc_history import MexcHistoryCoverageError, fetch_mexc_futures_klines
 
     parser = argparse.ArgumentParser(description="Run the cross-asset trend forward watch.")
     parser.add_argument("--config", default="config/universal_cross_asset_trend_forward_v1.json")
@@ -105,11 +106,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     config = json.loads(Path(args.config).read_text(encoding="utf-8"))
     as_of = _utc(args.as_of) if args.as_of else pd.Timestamp.now(tz="UTC")
+    if config.get("watch_id") == "crypto-trend-core-v1":
+        blocked = block_if_dash_delisted(Path(args.output), config, as_of=as_of)
+        if blocked is not None:
+            return blocked
     src = config["source"]
     symbols = [s for members in config["groups"].values() for s in members]
     frames, funding = {}, {}
     for s in symbols:
-        frames[s] = fetch_mexc_futures_klines(s, src["interval"], src["warmup_start_utc"], as_of.isoformat())
+        try:
+            frames[s] = fetch_mexc_futures_klines(s, src["interval"], src["warmup_start_utc"], as_of.isoformat())
+        except MexcHistoryCoverageError as exc:
+            if config.get("watch_id") != "crypto-trend-core-v1":
+                raise
+            return write_candle_blocker(Path(args.output), config, exc, as_of_utc=as_of.isoformat())
         funding[s] = fetch_mexc_funding_history(s, src["warmup_start_utc"], as_of.isoformat())["funding_rate"]
     report = build_report(config, frames, funding, as_of=as_of)
     out = Path(args.output)
