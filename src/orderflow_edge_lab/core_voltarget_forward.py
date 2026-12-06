@@ -73,7 +73,8 @@ def main(argv: list[str] | None = None) -> int:
     import argparse
 
     from orderflow_edge_lab.basis_convergence import fetch_mexc_funding_history
-    from orderflow_edge_lab.mexc_history import fetch_mexc_futures_klines
+    from orderflow_edge_lab.forward_source_status import block_if_dash_delisted, write_candle_blocker
+    from orderflow_edge_lab.mexc_history import MexcHistoryCoverageError, fetch_mexc_futures_klines
 
     p = argparse.ArgumentParser(description="Run the crypto-trend-core vol-target forward watch.")
     p.add_argument("--config", default="config/crypto_trend_core_voltarget_v1.json")
@@ -82,10 +83,18 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     config = json.loads(Path(a.config).read_text(encoding="utf-8"))
     as_of = _utc(a.as_of) if a.as_of else pd.Timestamp.now(tz="UTC")
+    if config.get("watch_id") != WATCH_ID:
+        raise ValueError("wrong watch config")
+    blocked = block_if_dash_delisted(Path(a.output), config, as_of=as_of)
+    if blocked is not None:
+        return blocked
     src = config["source"]
     frames, funding = {}, {}
     for s in config["groups"]["crypto"]:
-        frames[s] = fetch_mexc_futures_klines(s, src["interval"], src["warmup_start_utc"], as_of.isoformat())
+        try:
+            frames[s] = fetch_mexc_futures_klines(s, src["interval"], src["warmup_start_utc"], as_of.isoformat())
+        except MexcHistoryCoverageError as exc:
+            return write_candle_blocker(Path(a.output), config, exc, as_of_utc=as_of.isoformat())
         funding[s] = fetch_mexc_funding_history(s, src["warmup_start_utc"], as_of.isoformat())["funding_rate"]
     report = build_report(config, frames, funding, as_of=as_of)
     out = Path(a.output)
