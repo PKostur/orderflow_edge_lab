@@ -105,7 +105,7 @@ jobs:
               [[ -n "$SRC" ]] || continue
               BATCH="migration_${RUN_ID}"
               mkdir -p "artifacts/orderflow/history/${BATCH}"
-              for F in market_state.json state_candidate_registry_v1.json conditioned_experiment_v1.json backtest.json conditions.json direction_pair.json stop_risk.json; do
+              for F in market_state.json state_candidate_registry_v1.json strategy_conditioning_registry_binding_v1.json state_threshold_freeze_v1.json strategy_state_mapping_v1.json conditioned_experiment_v1.json backtest.json conditions.json direction_pair.json stop_risk.json; do
                 [[ -f "$SRC/$F" ]] && cp "$SRC/$F" "artifacts/orderflow/history/${BATCH}/$F"
               done
             done < /tmp/discovery_migration_run_ids.txt
@@ -157,45 +157,42 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t MAPS < <(find artifacts/orderflow/history -type f -name strategy_state_mapping_v1.json | sort)
-          if [[ "${#MAPS[@]}" -eq 0 ]]; then
-            echo "reuse=false" >> "$GITHUB_OUTPUT"
-            echo "No persisted conditioning epoch found; this run may establish one before PnL."
-            exit 0
-          fi
-
-          mapfile -t MANIFESTS < <(for MAP in "${MAPS[@]}"; do jq -r '.manifest_sha256 // empty' "$MAP"; done | sort -u)
-          if [[ "${#MANIFESTS[@]}" -ne 1 || -z "${MANIFESTS[0]:-}" ]]; then
-            echo "Multiple or invalid conditioning epochs found in the active ledger; refusing to pool them." >&2
-            exit 1
-          fi
-
-          CANONICAL_DIR="$(dirname "${MAPS[0]}")"
-          for F in strategy_conditioning_registry_binding_v1.json state_threshold_freeze_v1.json strategy_state_mapping_v1.json; do
-            test -f "$CANONICAL_DIR/$F"
-            cp "$CANONICAL_DIR/$F" "artifacts/orderflow/$F"
-          done
-
           python - <<'PY'
           import json
+          import os
+          import shutil
           from pathlib import Path
 
-          registry = json.loads(Path('artifacts/orderflow/state_candidate_registry_v1.json').read_text())
-          mapping = json.loads(Path('artifacts/orderflow/strategy_state_mapping_v1.json').read_text())
-          locked = registry.get('locked_candidate')
-          hypothesis = mapping.get('state_hypothesis')
-          if not isinstance(locked, dict) or not isinstance(hypothesis, dict):
-              raise SystemExit('canonical conditioning epoch lacks candidate identity')
-          keys = ('research_family', 'feature', 'target')
-          if tuple(str(locked.get(k)) for k in keys) != tuple(str(hypothesis.get(k)) for k in keys):
-              raise SystemExit('canonical conditioning epoch does not match the locked PnL-independent candidate')
-          if mapping.get('status') != 'frozen':
-              raise SystemExit('canonical strategy-state mapping is not frozen')
+          from orderflow_edge_lab.discovery_conditioning_recovery import (
+              PROVENANCE_FILES,
+              REGISTRY,
+              recover_conditioning_epoch,
+          )
+
+          root = Path('artifacts/orderflow')
+          result = recover_conditioning_epoch(root / 'history', root / REGISTRY)
+          status = result['status']
+          (root / 'conditioning_epoch_recovery.json').write_text(
+              json.dumps(result, indent=2), encoding='utf-8'
+          )
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as outputs:
+              if status == 'REUSE_VERIFIED_EPOCH':
+                  for name in PROVENANCE_FILES:
+                      shutil.copyfile(Path(result['source']) / name, root / name)
+                  print('reuse=true', file=outputs)
+                  print('blocked=false', file=outputs)
+                  print('Reusing verified frozen conditioning epoch', result['epoch_manifests'][0])
+              elif status == 'NO_PRIOR_FROZEN_EPOCH':
+                  print('reuse=false', file=outputs)
+                  print('blocked=false', file=outputs)
+                  print('No prior frozen epoch; the existing pre-PnL freeze gates still apply.')
+              else:
+                  print('reuse=false', file=outputs)
+                  print('blocked=true', file=outputs)
+                  print(f'::warning::Conditioned evidence paused: {status}; baseline collection continues.')
           PY
-          echo "reuse=true" >> "$GITHUB_OUTPUT"
-          echo "Reusing canonical conditioning mapping manifest ${MANIFESTS[0]}"
       - name: Bind conditioning freeze to deterministic state candidate before strategy PnL
-        if: steps.conditioning_epoch.outputs.reuse != 'true'
+        if: steps.conditioning_epoch.outputs.reuse != 'true' && steps.conditioning_epoch.outputs.blocked == 'false'
         shell: bash
         run: |
           orderflow-strategy-conditioning-registry-binding-v1 \
@@ -205,7 +202,7 @@ jobs:
             --conditioning-protocol config/strategy_conditioning_v1_1.json \
             --output artifacts/orderflow/strategy_conditioning_registry_binding_v1.json
       - name: Freeze PnL-independent market-state thresholds before strategy PnL
-        if: steps.conditioning_epoch.outputs.reuse != 'true'
+        if: steps.conditioning_epoch.outputs.reuse != 'true' && steps.conditioning_epoch.outputs.blocked == 'false'
         shell: bash
         run: |
           STATE_REPORTS=(artifacts/orderflow/market_state.json)
@@ -219,7 +216,7 @@ jobs:
             --protocol config/state_threshold_freeze_v1.json \
             --output artifacts/orderflow/state_threshold_freeze_v1.json
       - name: Freeze PnL-independent strategy-state bucket mapping before strategy PnL
-        if: steps.conditioning_epoch.outputs.reuse != 'true'
+        if: steps.conditioning_epoch.outputs.reuse != 'true' && steps.conditioning_epoch.outputs.blocked == 'false'
         shell: bash
         run: |
           orderflow-strategy-state-mapping-v1 \
@@ -253,6 +250,7 @@ jobs:
             --context-symbol BTC_USDT \
             --output artifacts/orderflow/stop_risk.json
       - name: Run frozen baseline versus conditioned research experiment
+        if: steps.conditioning_epoch.outputs.blocked == 'false'
         shell: bash
         run: |
           FEATURE=$(find artifacts/orderflow -name '*_mexc_features.jsonl' -print -quit)
@@ -271,11 +269,18 @@ jobs:
           BATCH_ID=$(basename "$FEATURE" _mexc_features.jsonl)
           DEST="artifacts/orderflow/history/${BATCH_ID}"
           mkdir -p "$DEST"
-          for F in market_state.json state_candidate_registry_v1.json strategy_conditioning_registry_binding_v1.json state_threshold_freeze_v1.json strategy_state_mapping_v1.json conditioned_experiment_v1.json backtest.json conditions.json direction_pair.json stop_risk.json; do
+          for F in market_state.json state_candidate_registry_v1.json backtest.json conditions.json direction_pair.json stop_risk.json; do
             test -f "artifacts/orderflow/$F"
             cp "artifacts/orderflow/$F" "$DEST/$F"
           done
+          if [[ "${{ steps.conditioning_epoch.outputs.blocked }}" == 'false' ]]; then
+            for F in strategy_conditioning_registry_binding_v1.json state_threshold_freeze_v1.json strategy_state_mapping_v1.json conditioned_experiment_v1.json; do
+              test -f "artifacts/orderflow/$F"
+              cp "artifacts/orderflow/$F" "$DEST/$F"
+            done
+          fi
       - name: Aggregate conditioned results only within the canonical conditioning epoch
+        if: steps.conditioning_epoch.outputs.blocked == 'false'
         shell: bash
         run: |
           set -euo pipefail
@@ -352,7 +357,9 @@ jobs:
           mapping_path=Path('artifacts/orderflow/strategy_state_mapping_v1.json')
           mapping_manifest=None
           if mapping_path.exists():
-              mapping_manifest=json.loads(mapping_path.read_text(encoding='utf-8')).get('manifest_sha256')
+              mapping = json.loads(mapping_path.read_text(encoding='utf-8'))
+              if mapping.get('status') == 'frozen':
+                  mapping_manifest = mapping.get('manifest_sha256')
           payload={
               'schema_version': 1,
               'ledger': 'orderflow-discovery-ledger-v1',
@@ -371,13 +378,15 @@ jobs:
           Path('artifacts/orderflow/discovery_ledger_manifest.json').write_text(json.dumps(payload, indent=2), encoding='utf-8')
           PY
       - name: Preserve cumulative validated discovery ledger
-        if: always()
+        id: preserve_ledger
+        if: always() && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v6
         with:
           name: orderflow-discovery-ledger-v1
           path: |
             artifacts/orderflow/history/
             artifacts/orderflow/discovery_ledger_manifest.json
+            artifacts/orderflow/conditioning_epoch_recovery.json
             artifacts/orderflow/market_state_aggregate_v1_2.json
             artifacts/orderflow/state_promotion_report_v1_2.json
             artifacts/orderflow/conditioned_result_aggregate_v1.json
@@ -391,7 +400,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
       - name: Delete superseded cumulative discovery-ledger artifacts
-        if: always()
+        if: success() && github.ref == 'refs/heads/main' && steps.preserve_ledger.outputs.artifact-id != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -401,7 +410,7 @@ jobs:
             [[ -z "$ID" ]] || gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${ID}" || true
           done
       - name: Preserve compact discovery report
-        if: always()
+        if: always() && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v6
         with:
           name: orderflow-discovery-report
@@ -425,6 +434,45 @@ jobs:
             artifacts/orderflow/discovery_aggregate.json
             artifacts/orderflow/condition_aggregate.json
             artifacts/orderflow/discovery_ledger_manifest.json
+            artifacts/orderflow/conditioning_epoch_recovery.json
+            config/regime_research_v1.json
+            config/regime_research_v1_1.json
+            config/regime_research_v1_2.json
+            config/state_candidate_registry_v1.json
+            config/strategy_conditioning_v1_1.json
+            config/strategy_conditioning_registry_binding_v1.json
+            config/state_threshold_freeze_v1.json
+            config/strategy_state_mapping_v1.json
+            config/conditioned_result_aggregate_v1.json
+            config/orderflow_discovery_v1.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Preserve isolated compact validation report
+        if: always() && github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v6
+        with:
+          name: orderflow-discovery-validation-report
+          path: |
+            artifacts/orderflow/market_state.json
+            artifacts/orderflow/market_state_aggregate.json
+            artifacts/orderflow/market_state_aggregate_v1_1.json
+            artifacts/orderflow/market_state_aggregate_v1_2.json
+            artifacts/orderflow/state_promotion_report.json
+            artifacts/orderflow/state_promotion_report_v1_2.json
+            artifacts/orderflow/state_candidate_registry_v1.json
+            artifacts/orderflow/strategy_conditioning_registry_binding_v1.json
+            artifacts/orderflow/state_threshold_freeze_v1.json
+            artifacts/orderflow/strategy_state_mapping_v1.json
+            artifacts/orderflow/conditioned_experiment_v1.json
+            artifacts/orderflow/conditioned_result_aggregate_v1.json
+            artifacts/orderflow/backtest.json
+            artifacts/orderflow/direction_pair.json
+            artifacts/orderflow/stop_risk.json
+            artifacts/orderflow/conditions.json
+            artifacts/orderflow/discovery_aggregate.json
+            artifacts/orderflow/condition_aggregate.json
+            artifacts/orderflow/discovery_ledger_manifest.json
+            artifacts/orderflow/conditioning_epoch_recovery.json
             config/regime_research_v1.json
             config/regime_research_v1_1.json
             config/regime_research_v1_2.json
