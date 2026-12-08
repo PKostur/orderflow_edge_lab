@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from urllib.error import URLError
 
@@ -52,7 +53,7 @@ def step(db, pause, candidate, start, as_of, frame, mode):
     end = as_of.floor("h")
     validate(frame, start, end)
     # Source validation precedes any journal write. One transaction owns cursor and fills.
-    with sqlite3.connect(db, isolation_level="IMMEDIATE", timeout=15) as conn:
+    with closing(sqlite3.connect(db, isolation_level="IMMEDIATE", timeout=15)) as conn, conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS state
             (id INTEGER PRIMARY KEY CHECK(id=1), candidate TEXT NOT NULL, mode TEXT NOT NULL,
             cursor TEXT NOT NULL, bar_hash TEXT NOT NULL, snapshot TEXT NOT NULL)""")
@@ -140,7 +141,9 @@ def main():
                 if as_of < end + pd.Timedelta(minutes=2):
                     end -= HOUR
                     as_of = end
-                frame = fetch_mexc_futures_klines("ENA_USDT", "1h", start.isoformat(), end.isoformat())
+                frame = fetch_mexc_futures_klines(
+                    "ENA_USDT", "1h", start.isoformat(), end.isoformat(), reject_duplicate_timestamps=True,
+                )
                 result = step(args.db, args.pause_file, candidate, start, as_of, frame, "mexc_public")
         except (ValueError, KeyError, OSError, URLError, sqlite3.Error) as exc:
             print(encode({"status": "BLOCKED", "paper_only": True, "reason": str(exc)}), flush=True)

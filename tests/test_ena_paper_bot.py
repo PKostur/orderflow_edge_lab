@@ -2,6 +2,7 @@ import importlib.util
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,7 +33,7 @@ class EnaPaperBotTests(unittest.TestCase):
         return bot.step(self.db, self.pause, self.candidate, self.start, end, frame, mode)
 
     def fills(self):
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn:
             return conn.execute("SELECT kind,origin FROM fills ORDER BY kind").fetchall()
 
     @patch.object(bot, "build_forward_report")
@@ -48,6 +49,7 @@ class EnaPaperBotTests(unittest.TestCase):
             self.assertEqual(result["status"], status)
         self.assertEqual(build.call_count, 2)
         self.assertEqual(self.fills(), [("entry", "bootstrap"), ("exit", "observed_bar")])
+        self.db.replace(self.db.with_suffix(".moved"))
 
     def test_gap_duplicate_stale_or_future_bar_blocks_before_write(self):
         gappy = self.frame.drop(self.frame.index[1])
@@ -86,3 +88,20 @@ class EnaPaperBotTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "could not be reconciled"):
             self.step(self.frame, self.start + 4 * bot.HOUR)
         self.assertEqual(self.db.read_bytes(), before)
+
+        self.db.replace(self.db.with_suffix(".moved"))
+
+    @patch("orderflow_edge_lab.mexc_history._request_json")
+    def test_strict_source_rejects_duplicate_before_deduplication(self, request):
+        from orderflow_edge_lab.mexc_history import MexcHistoryError
+
+        times = [int((self.start + i * bot.HOUR).timestamp()) for i in range(200)]
+        times.append(times[-1])
+        request.return_value = {"data": {
+            "time": times,
+            **{name: [2.0] * len(times) for name in ("open", "high", "low", "close", "vol")},
+        }}
+        args = ("ENA_USDT", "1h", self.start.isoformat(), (self.start + 200 * bot.HOUR).isoformat())
+        with self.assertRaisesRegex(MexcHistoryError, "duplicate MEXC candle timestamp"):
+            bot.fetch_mexc_futures_klines(*args, request_pause_seconds=0, reject_duplicate_timestamps=True)
+        self.assertEqual(len(bot.fetch_mexc_futures_klines(*args, request_pause_seconds=0)), 200)

@@ -85,6 +85,7 @@ def fetch_mexc_futures_klines(
     rest_base: str = "https://api.mexc.com",
     chunk_bars: int = 950,
     request_pause_seconds: float = 0.85,
+    reject_duplicate_timestamps: bool = False,
 ) -> pd.DataFrame:
     if interval not in _INTERVALS:
         raise MexcHistoryError(f"unsupported interval: {interval}")
@@ -112,6 +113,8 @@ def fetch_mexc_futures_klines(
         for row in chunk:
             ts = int(row["time"])
             if start_s <= ts < end_s:
+                if reject_duplicate_timestamps and ts in rows_by_time:
+                    raise MexcHistoryError(f"duplicate MEXC candle timestamp for {normalized_symbol} {interval}: {ts}")
                 rows_by_time[ts] = row
         cursor = chunk_end + step_seconds
         if request_pause_seconds > 0:
