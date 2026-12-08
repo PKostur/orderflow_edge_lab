@@ -1,0 +1,66 @@
+name: ENA paper bot smoke
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/ena-paper-bot-smoke.yml
+      - scripts/ena_paper_bot.py
+      - src/orderflow_edge_lab/mexc_history.py
+
+permissions:
+  contents: read
+
+jobs:
+  public-feed:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'feat/frozen-ena-paper-bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install research environment
+        run: python -m pip install -c requirements/constraints.txt -e .[research]
+      - name: Verify the paper runner on public closed candles
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          with tempfile.TemporaryDirectory() as tmp:
+              db = Path(tmp) / "journal.db"
+              pause = Path(tmp) / "PAUSE"
+              args = [sys.executable, "scripts/ena_paper_bot.py", "--db", str(db), "--pause-file", str(pause)]
+              def poll(exit_code):
+                  result = subprocess.run(args, capture_output=True, text=True, timeout=100)
+                  if result.returncode != exit_code:
+                      raise SystemExit(f"Runner exit {result.returncode}: {result.stdout} {result.stderr}")
+                  row = json.loads(result.stdout)
+                  if row["paper_only"] is not True:
+                      raise SystemExit("Paper-only flag missing")
+                  print({key: value for key, value in row.items() if key != "open_paper_position"}, flush=True)
+                  return row["status"]
+
+              def digest():
+                  return hashlib.sha256(db.read_bytes()).hexdigest()
+
+              assert poll(0) == "BOOTSTRAPPED"
+              for _ in range(2):
+                  before = digest()
+                  state = poll(0)
+                  if state == "UNCHANGED":
+                      assert digest() == before
+                      break
+                  assert state == "ADVANCED"
+              else:
+                  raise SystemExit("Could not verify an unchanged poll within the same candle window")
+              before = digest()
+              pause.touch()
+              assert poll(3) == "PAUSED"
+              assert digest() == before
+          PY
