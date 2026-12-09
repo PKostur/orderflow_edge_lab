@@ -1,20 +1,21 @@
 name: Continuous Order-Flow Discovery
 
 on:
-  schedule:
-    - cron: "17,47 * * * *"
-  workflow_dispatch:
+  push:
+    branches: [verify/discovery-f976264]
+    paths: [.github/workflows/orderflow-continuous-discovery.yml]
 
 permissions:
   contents: read
-  actions: write
+  actions: read
 
 concurrency:
-  group: continuous-orderflow-discovery
+  group: continuous-orderflow-discovery-isolated-validation
   cancel-in-progress: false
 
 jobs:
   capture-and-aggregate:
+    if: github.ref == 'refs/heads/verify/discovery-f976264'
     runs-on: ubuntu-latest
     timeout-minutes: 29
     env:
@@ -260,6 +261,13 @@ jobs:
             artifacts/orderflow/market_state.json \
             artifacts/orderflow/strategy_state_mapping_v1.json \
             --output artifacts/orderflow/conditioned_experiment_v1.json
+      - name: Hash isolated recovery history before append
+        shell: bash
+        run: |
+          set -euo pipefail
+          find artifacts/orderflow/history -type f -print0 | sort -z | xargs -0r sha256sum > /tmp/discovery-validation-history.sha256
+          test -s /tmp/discovery-validation-history.sha256
+          find artifacts/orderflow/history -mindepth 1 -maxdepth 1 -type d | sort > /tmp/discovery-validation-batches.txt
       - name: Append current validated reports and conditioning provenance to cumulative ledger
         shell: bash
         run: |
@@ -279,6 +287,27 @@ jobs:
               cp "artifacts/orderflow/$F" "$DEST/$F"
             done
           fi
+      - name: Verify exactly one append and no history changes
+        shell: bash
+        env:
+          CONDITIONING_BLOCKED: ${{ steps.conditioning_epoch.outputs.blocked }}
+        run: |
+          set -euo pipefail
+          sha256sum -c --quiet /tmp/discovery-validation-history.sha256
+          FEATURE=$(find artifacts/orderflow -name '*_mexc_features.jsonl' -print -quit)
+          BATCH_ID=$(basename "$FEATURE" _mexc_features.jsonl)
+          DEST="artifacts/orderflow/history/${BATCH_ID}"
+          find artifacts/orderflow/history -mindepth 1 -maxdepth 1 -type d | sort > /tmp/discovery-validation-batches-after.txt
+          test "$(comm -13 /tmp/discovery-validation-batches.txt /tmp/discovery-validation-batches-after.txt)" = "$DEST"
+          test -z "$(comm -23 /tmp/discovery-validation-batches.txt /tmp/discovery-validation-batches-after.txt)"
+          if [[ "$CONDITIONING_BLOCKED" == true ]]; then
+            test ! -e "$DEST/conditioned_experiment_v1.json"
+            test "$(find "$DEST" -type f | wc -l)" -eq 6
+          else
+            test "$CONDITIONING_BLOCKED" = false
+            test -f "$DEST/conditioned_experiment_v1.json"
+          fi
+          jq -n --arg batch "$BATCH_ID" --argjson blocked "$CONDITIONING_BLOCKED" '{baseline_append_verified:true,prior_files_unchanged:true,batch_id:$batch,conditioning_blocked:$blocked}' | tee artifacts/orderflow/isolated_validation.json
       - name: Aggregate conditioned results only within the canonical conditioning epoch
         if: steps.conditioning_epoch.outputs.blocked == 'false'
         shell: bash
@@ -453,6 +482,7 @@ jobs:
         with:
           name: orderflow-discovery-validation-report
           path: |
+            artifacts/orderflow/isolated_validation.json
             artifacts/orderflow/market_state.json
             artifacts/orderflow/market_state_aggregate.json
             artifacts/orderflow/market_state_aggregate_v1_1.json
