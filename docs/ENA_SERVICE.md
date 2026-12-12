@@ -81,3 +81,30 @@ fees on open positions at the last simulated exit quote.
    and emergency shutdown in a sandbox. The present polling loop cannot
    protect a real position during downtime.
 4. Require separate approval of venue, capital, risk limits and live activation.
+
+## Local paper desk
+
+Run the dashboard in another terminal from the same checkout as the watcher.
+
+```sh
+python scripts/ena_console.py
+```
+
+Open http://127.0.0.1:8765 on the same machine. For the user service, pass
+`--directory "${XDG_STATE_HOME:-$HOME/.local/state}/ena-paper"` to the console.
+Use a trusted single-user host. The server binds to loopback and checks the
+host, browser origin and session token for controls. Local processes on the
+computer can operate the console. Do not expose it through a public proxy.
+
+The desk refreshes every five seconds. It shows the last 1,440 valid equity
+marks, the last 50 fills and lifetime realized P&L, maximum observed drawdown
+and completed trade count. Equity is marked at the modeled exit price after
+fees. Earlier journals can contain unmarked entry ticks. Drawdown only reflects
+recorded observations. The desk reads the whole journal each refresh, so long
+deployments will need incremental reads. Times are UTC.
+
+Alerts appear in the open browser for stale heartbeats, data errors, pending
+exits and a latched loss halt. No messages leave the host. A pause is a
+request to block entries on the next poll. Resume never clears a loss halt.
+The service retries old depth snapshots twice before reporting a blocked
+poll, preserving the two-second quote age limit.

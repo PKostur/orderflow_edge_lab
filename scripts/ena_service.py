@@ -62,7 +62,13 @@ def market():
     if (detail["symbol"], detail["state"], detail["settleCoin"], detail["contractSize"],
             detail["volUnit"], detail["minVol"]) != (SYMBOL, 0, "USDT", 10, 1, 1):
         raise ValueError("unexpected contract specification")
-    return _request_json(BASE + "depth/" + SYMBOL + "?limit=5", timeout=5)["data"]
+    for attempt in range(3):
+        book = _request_json(BASE + "depth/" + SYMBOL + "?limit=5", timeout=5)["data"]
+        if now().timestamp() - float(book["timestamp"]) / 1000 <= 2:
+            return book
+        if attempt < 2:
+            time.sleep(0.6)
+    raise ValueError("depth older than two seconds after three attempts")
 
 
 def initial():
@@ -120,6 +126,8 @@ def tick(state, book, t, update=None, pause=False):
     if units <= 0 or stop <= 0:
         return "SKIP_SIZE"
     state["position"] = dict(side=target, units=units, price=price, stop=stop, entered=t.isoformat())
+    exit_estimate = (bid if target == 1 else ask) * (1 - target * SLIP)
+    state["open_net_estimate"] = units * (target * (exit_estimate - price) - FEE * (price + exit_estimate))
     return "ENTRY"
 
 
