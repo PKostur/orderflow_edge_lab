@@ -1,0 +1,17 @@
+[Unit]
+Description=ENA hourly forward simulation
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+StateDirectory=ena-paper
+WorkingDirectory=%h/orderflow_edge_lab
+ExecStart=%h/orderflow_edge_lab/.venv/bin/python scripts/ena_service.py watch --directory %S/ena-paper
+Restart=on-failure
+RestartSec=30s
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
