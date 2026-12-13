@@ -8,9 +8,11 @@ Run from the checkout with Python 3.12 and the research dependencies installed.
 python -m pip install -c requirements/constraints.txt -e '.[research]'
 python scripts/ena_service.py once
 python scripts/ena_service.py status
-python scripts/ena_service.py watch
+python scripts/ena_supervisor.py
 ```
 
+The Linux supervisor runs both the watcher and dashboard. For a standalone
+watcher on other platforms use `python scripts/ena_service.py watch`.
 Use a second terminal for controls. All commands accept the same optional
 `--directory` argument (default `runtime/ena`). Keep one writer per directory.
 Use a new directory for a new experiment. Back up the entire directory while
@@ -84,13 +86,13 @@ fees on open positions at the last simulated exit quote.
 
 ## Local paper desk
 
-Run the dashboard in another terminal from the same checkout as the watcher.
+The supervisor starts the dashboard automatically. With a standalone watcher, launch the dashboard separately.
 
 ```sh
 python scripts/ena_console.py
 ```
 
-Open http://127.0.0.1:8765 on the same machine. For the user service, pass
+Open http://127.0.0.1:8765 on the same machine. For a standalone dashboard reading the user service journal, pass
 `--directory "${XDG_STATE_HOME:-$HOME/.local/state}/ena-paper"` to the console.
 Use a trusted single-user host. The server binds to loopback and checks the
 host, browser origin and session token for controls. Local processes on the
@@ -108,3 +110,30 @@ exits and a latched loss halt. No messages leave the host. A pause is a
 request to block entries on the next poll. Resume never clears a loss halt.
 The service retries old depth snapshots twice before reporting a blocked
 poll, preserving the two-second quote age limit.
+
+## Recovery and continuity
+
+The supervisor takes a per-directory Linux lock, checks its children every
+five seconds and retries an exited child after ten seconds. A watcher that
+has run for over 120 seconds without a recent heartbeat is restarted. A
+blocked market poll still writes a heartbeat. Repeated bad data triggers a
+health alert and keeps the entry checks in force. Health changes and process
+restarts are recorded in stdout. Use `journalctl --user -u ena-paper.service`
+for the installed service. The local dashboard reports the latest gap over
+90 seconds between valid observations, including gaps across process restarts.
+Do not count missing periods as continuous observation.
+
+The first available journal each UTC day is copied through SQLite's backup
+API, integrity checked, then renamed into place. The seven latest daily
+copies are kept alongside the journal. These local snapshots share the host's
+failure domain. Copy them to separate storage for disaster recovery. To
+recover, stop the service, preserve the original directory, and inspect a
+copy of a selected snapshot as paper.sqlite in a new directory. Check for
+missing activity and position differences before starting a new session.
+Never run a second standalone watcher against the same directory.
+
+The supervisor needs an active host. For continuous Linux operation, use
+the user service described above and verify `loginctl show-user "$USER" -p Linger`
+and a successful restart after logout and reboot. The sample service listens
+only on the host's loopback interface. This project has no public dashboard
+or automatic external message delivery.

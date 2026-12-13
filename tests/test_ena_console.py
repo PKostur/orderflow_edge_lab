@@ -34,6 +34,8 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("Exit pending", desk.snapshot(self.db, self.t)["alerts"][0])
         observe(1, .8, 2000)
         result = desk.snapshot(self.db, self.t + bot.HOUR)
+        self.assertEqual(result["gap_count"], 1)
+        self.assertEqual(result["latest_gap"]["seconds"], 3600)
         self.assertEqual(result["completed"], 1)
         self.assertEqual([x[1] for x in result["events"]], ["EXIT", "ENTRY"])
         self.assertIn("stale", result["alerts"][0])

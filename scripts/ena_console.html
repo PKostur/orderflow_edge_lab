@@ -10,7 +10,7 @@
 <div class="grid wide"><article><div class="row"><h2>Paper equity</h2><small>Latest 1,440 marks · UTC</small></div><canvas id="chart" aria-label="Estimated equity in USDT over time"></canvas></article>
 <article><div class="row"><h2>Position</h2><em id="side"></em></div><dl id="position"></dl></article></div>
 <article><div class="row"><h2>Modeled fills</h2><small>Latest 50 · UTC</small></div><div style="overflow:auto"><table><thead><tr><th>Time</th><th>Action</th><th>Direction</th><th>ENA</th><th>Price</th><th>Net USDT</th></tr></thead><tbody id="fills"></tbody></table></div><p id="empty">No simulated fills recorded yet.</p></article>
-<footer><div id="risk"></div><p id="time"></p>Pausing blocks new entries. Exit monitoring continues while the simulator runs.</footer></main>
+<footer><div id="risk"></div><p id="gaps"></p><p id="time"></p>Pausing blocks new entries. Exit monitoring continues while the simulator runs.</footer></main>
 <script>
 const el=id=>document.getElementById(id),put=(id,v)=>el(id).textContent=v
 const fmt=(n,d=2)=>n==null?'—':n.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d})
@@ -42,6 +42,8 @@ function render(d){
  const body=el('fills');body.replaceChildren();el('empty').hidden=!!d.events.length
  for(const [t,a,side,n,v,pnl] of d.events){const r=body.insertRow();for(const x of [stamp(t),a,side===1?'Long':'Short',n,fmt(v,6),fmt(pnl,4)])r.insertCell().textContent=x}
  put('risk','Simulation limits in USDT · Position '+d.limit+' · Planned risk '+d.risk+' · Loss halt '+d.halt)
+ const g=d.latest_gap
+ put('gaps',g?'Quote gaps over 90s · '+d.gap_count+' · Latest gap '+stamp(g.start)+' to '+stamp(g.end)+' UTC ('+g.seconds+'s)':'')
  put('time','Heartbeat '+stamp(s?.heartbeat)+' UTC · Last valid quote '+stamp(s?.checked)+' UTC · Refresh every 5s')
  plot(d.curve)
 }

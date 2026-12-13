@@ -16,6 +16,8 @@ def snapshot(db, t):
     peak = bot.CAPITAL
     worst = 0
     count = 0
+    gaps = []
+    previous_mark = None
     last = None
     if db.exists():
         with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
@@ -31,6 +33,11 @@ def snapshot(db, t):
                 when = row["heartbeat"]
                 action = row["status"]
                 if action != "BLOCKED":
+                    if previous_mark:
+                        elapsed = (bot.pd.Timestamp(when) - bot.pd.Timestamp(previous_mark)).total_seconds()
+                        if elapsed > 90:
+                            gaps.append(dict(start=previous_mark, end=when, seconds=round(elapsed)))
+                    previous_mark = when
                     curve.append([when, equity])
                 if action in ("ENTRY", "EXIT"):
                     pos = row["position"] if action == "ENTRY" else last["position"]
@@ -55,7 +62,7 @@ def snapshot(db, t):
             alerts.append("Loss limit reached. New entries are locked.")
         if last["status"] == "EXIT_BLOCKED" or (last["position"] or {}).get("exit_pending"):
             alerts.append("Exit pending. The position is still exposed.")
-    return dict(state=last, alerts=alerts, paused=db.with_suffix(".pause").exists(),
+    return dict(gap_count=len(gaps), latest_gap=gaps[-1] if gaps else None, state=last, alerts=alerts, paused=db.with_suffix(".pause").exists(),
                 curve=curve[-1440:], events=events[-50:][::-1], completed=count,
                 drawdown=worst, capital=bot.CAPITAL, limit=bot.LIMIT, risk=bot.RISK, halt=bot.HALT_LOSS)
 
